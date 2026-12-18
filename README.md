@@ -1,7 +1,13 @@
 # todo — a task queue Claude Code has to actually work
 
-A small Windows tool that gives [Claude Code](https://claude.com/claude-code) a per-project task
-queue, and then **holds it to that queue** using Claude Code's own hooks.
+**A per-project task queue for [Claude Code](https://claude.com/claude-code), enforced by its hooks.**
+Every prompt you send is recorded, Claude works the queue in order, and a turn cannot end while work
+remains. Windows, one zip, one installer question — [download the latest release](../../releases/latest).
+
+![The todo viewer: a tab per project, the live queue with the task in progress at the top](docs/img/todoui.png)
+
+A small Windows tool that gives Claude Code a per-project task queue, and then **holds it to that
+queue** using Claude Code's own hooks.
 
 Without it, a coding session drifts: you ask for five things, four get done, one is quietly forgotten,
 and you find out a week later. With it:
