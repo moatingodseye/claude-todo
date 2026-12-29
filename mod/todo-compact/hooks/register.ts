@@ -1,8 +1,8 @@
 import type { Register } from 'claude-code'
 
 // Compact after a done - `#620`, design.md *Compact after a done*. todo's Stop hook lets the turn end once
-// after a finished task, but only when `<repo>/.claude/compact.alive` names this session, and tells this
-// mod which task in `compact.due`. Here: compact if the context is over the repo's `minPercent`, then
+// after a finished task, but only when `<repo>/.claude/compact-<session>.alive` is this session's, and
+// tells this mod which task in `compact-<session>.due` (`#793`). Here: compact if the context is over the repo's `minPercent`, then
 // ALWAYS submit the prompt that carries the queue on. A mod that fails must cost the compaction, never the
 // flow.
 const MARK = '[todo-compact]'
@@ -20,6 +20,9 @@ const SENDS = 4
 const BUSYWAIT = 15_000
 const BUSYTRIES = 8
 
+// In the reason todo's prompt hook gives when it refuses the carry-on prompt - `HookCommand.pausedreason`.
+const PAUSED = 'todo queue is paused'
+
 // The main loop's `turn.start`s so far. A carry-on prompt has worked once this moves.
 let starts = 0
 
@@ -33,6 +36,19 @@ type Files = {
 
 function dir(root: string): string {
   return `${root.replace(/[\\/]+$/, '')}/.claude`
+}
+
+// `<repo>/.claude/compact-<session>.<kind>` - `#793`, design.md *Each session has its own `alive` and
+// `due`*: two sessions in one repo used to share one pair, so the last to finish a turn owned compaction.
+// The id is cleaned exactly as todo cleans it; an id that cleans to nothing gets no file.
+function mine(root: string, session: string, kind: 'alive' | 'due'): string | undefined {
+  const key = session.replace(/[^A-Za-z0-9_-]/g, '')
+  return key === '' ? undefined : `${dir(root)}/compact-${key}.${kind}`
+}
+
+async function markalive($: Files, root: string, session: string): Promise<void> {
+  const path = mine(root, session, 'alive')
+  if (path !== undefined) await $.fs.write(path, session)
 }
 
 async function readtext($: Files, path: string): Promise<string> {
@@ -91,6 +107,9 @@ async function carryon($: Engine, root: string, due: string, sent = 0): Promise<
     const r = await $.prompt.submit({ text: NEXT })
     if (r?.drop !== undefined) {
       await log($, root, { task: due, step: 'dropped', reason: r.drop })
+      // `#862`: RB paused the queue after the handover, and todo's prompt hook refused this one. Sending
+      // it again would be the nagging he paused.
+      if (r.drop.includes(PAUSED)) return
     } else {
       accepted = true
     }
@@ -111,8 +130,16 @@ async function carryon($: Engine, root: string, due: string, sent = 0): Promise<
 }
 
 // Compacts if over `minPercent`, then carries on. `seen` is the turn count at the `turn.complete` that
-// consumed the due, so a refusal over a running turn can tell whose turn it is.
-async function settle($: Engine, root: string, due: string, seen: number, tries = 0): Promise<void> {
+// consumed the due, so a refusal over a running turn can tell whose turn it is. `duefile` is this
+// session's, where a refused compaction puts the due back.
+async function settle(
+  $: Engine,
+  root: string,
+  duefile: string,
+  due: string,
+  seen: number,
+  tries = 0,
+): Promise<void> {
   try {
     const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME')) ?? ''
     const { minPercent } = await config($, root, home)
@@ -132,7 +159,7 @@ async function settle($: Engine, root: string, due: string, seen: number, tries 
       // `#665`: a main-loop turn started inside the wait. It carries the queue, so the due goes back for
       // its own turn.complete, and no prompt goes over it.
       try {
-        await $.fs.write(`${dir(root)}/compact.due`, due)
+        await $.fs.write(duefile, due)
         await log($, root, { task: due, step: 'busy', error: String(err) })
         return
       } catch {
@@ -142,7 +169,7 @@ async function settle($: Engine, root: string, due: string, seen: number, tries 
       // `#718`: the turn holding the engine is a subagent's or a background agent's, whose end this mod
       // does not act on. Keep the due and try again.
       await log($, root, { task: due, step: 'busy, retrying', error: String(err) })
-      $.clock.after(BUSYWAIT, () => void settle($, root, due, seen, tries + 1))
+      $.clock.after(BUSYWAIT, () => void settle($, root, duefile, due, seen, tries + 1))
       return
     } else {
       await log($, root, { task: due, step: 'busy, gave up', tries: BUSYTRIES })
@@ -161,7 +188,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const r = await next(e)
     try {
-      await $.fs.write(`${dir(await $.session.root())}/compact.alive`, await $.session.id())
+      await markalive($, await $.session.root(), await $.session.id())
     } catch {
       // Without `alive` todo behaves as it always has; nothing to do.
     }
@@ -175,18 +202,25 @@ export const register: Register = on => {
     }
     let root = ''
     let due = ''
+    let duefile: string | undefined
     try {
       root = await $.session.root()
-      // Kept current every turn, so a `/clear` (a new session id) is matched again from its first turn.
-      await $.fs.write(`${dir(root)}/compact.alive`, await $.session.id())
-      due = (await readtext($, `${dir(root)}/compact.due`)).trim()
+      const session = await $.session.id()
+      // Kept current every turn, so a `/clear` (a new session id) is matched again from its first turn,
+      // and todo's two-day sweep never takes a live session's file.
+      await markalive($, root, session)
+      duefile = mine(root, session, 'due')
+      if (duefile === undefined) {
+        return r
+      }
+      due = (await readtext($, duefile)).trim()
       if (due === '') {
         return r
       }
       // No delete in `$.fs`, so EMPTY is the consumed state.
-      await $.fs.write(`${dir(root)}/compact.due`, '')
+      await $.fs.write(duefile, '')
     } catch (err) {
-      // Only emptying `compact.due` throws with a task in hand. It still names the task, so carrying on
+      // Only emptying the `due` file throws with a task in hand. It still names the task, so carrying on
       // would compact and prompt again at the end of every turn - `#641`. Stop here, and the queue waits
       // for the next prompt.
       if (due !== '') {
@@ -198,7 +232,9 @@ export const register: Register = on => {
     await log($, root, { task: due, step: 'consumed' })
     // After the turn has fully ended: compaction rejects while a turn runs.
     const seen = starts
-    $.clock.after(500, () => void settle($ as unknown as Engine, root, due, seen))
+    const consumed = duefile
+    if (consumed === undefined) return r
+    $.clock.after(500, () => void settle($ as unknown as Engine, root, consumed, due, seen))
     return r
   })
 }

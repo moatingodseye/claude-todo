@@ -15,13 +15,14 @@ and you find out a week later. With it:
 - Every prompt you send is **recorded verbatim**, so nothing you asked for can appear to have vanished.
 - The session is **told the head of the queue** at the start of every turn — and nothing else, so it
   cannot skip ahead to the easy items.
-- Work **cannot start** while something you said is still untriaged. The edit is refused, not merely
-  discouraged, until your message has been read and turned into tasks.
-- A turn **cannot end** while work remains. Claude gets refused and pushed back to the queue.
+- A turn **cannot end** while work remains, or while something you said has not been turned into tasks
+  or dealt with. Claude gets refused and pushed back to the queue.
 - When a task is finished it is **archived with a note** saying what was actually done, so "what
   happened to that?" always has an answer.
-- When Claude gets stuck it **parks the task with a reason**, and you answer that reason **in the
-  window, against the task** — not somewhere up the chat.
+- When Claude needs you it **parks the task with a question**, and you answer it **in the window,
+  against the task** — not somewhere up the chat.
+- **You start and stop it.** A new session starts paused: say `resume` to set it going and `pause` to
+  stop it. While it is paused the hooks say nothing and refuse nothing.
 - A window shows every project's queue at a glance; pinning it on top is a checkbox.
 
 This repository is where you get it and how you set it up.
@@ -36,7 +37,7 @@ Unzip it anywhere and run `install.cmd` from the project you want queued.
 | file | what it is |
 |---|---|
 | `install.cmd` + `install.ps1` | the installer. One question, then it puts the binaries where you said and wires that project's hooks |
-| `todo-cli.exe` | the client five of the six hooks call. About 300 KB, and it needs nothing beside it |
+| `todo-cli.exe` | the client six of the seven hooks call. About 300 KB, and it needs nothing beside it |
 | `todo-startup.exe` | the launcher. `SessionStart` calls this. Its only job is to make sure one server, one viewer and the browser relay are running, then exit |
 | `todo-server.exe` | the resident server. It owns the database; nothing else touches it. **`sqlite3.dll` is inside the exe** |
 | `todo-ui.exe` | the viewer — a small window showing every queue, optionally pinned on top. **Flutter's runtime and assets are inside the exe** |
@@ -55,8 +56,10 @@ Unzip it anywhere and run `install.cmd` from the project you want queued.
   wire, plus two in `%USERPROFILE%\.claude` for the `todo-compact` mod: one `env` key in
   `settings.json`, and `compact.json` if you had none. Run `unhook.cmd`, delete the folder, and the
   tool is gone.
-- **Nothing calls out.** No telemetry, no update check; nothing here contacts anything. What listens
-  is set out under *Network*, next — read it, because one of the three is open to your LAN by default.
+- **No telemetry and no update check.** The one thing that goes out is git, to your own project's
+  remote, and only a remote on your local network or one you have named `real` — see *Carrying a queue
+  between machines*. What listens is set out under *Network*, next — read it, because one of the three
+  is open to your LAN by default.
 - **Built and tested on Windows 11 (x64).** Expected to work on Windows 10 x64; not tested, not claimed.
 
 #### Network — what listens, and on what
@@ -122,16 +125,20 @@ release is.
 It asks **one question**: which folder the tool should live in. It suggests the folder you unzipped
 into, which is a perfectly good answer — everything the tool writes sits beside the exe, so it is
 portable. Then it copies the binaries there, writes `configuration.json` next to them, and adds the
-six hook entries to that project's `.claude\settings.json`.
+seven hook entries to that project's `.claude\settings.json`.
 
 ```
 install.cmd                        ask, and wire the project you are standing in
 install.cmd -To C:\todo            no question; wire the project you are standing in
+install.cmd -To C:\todo -Global    no question; wire every project - see Per-project, not global
 install.cmd -To C:\todo -NoHooks   binaries only, wire nothing
 ```
 
-**Restart Claude Code** in that project. To queue another project, run `install.cmd` again from there —
-it will not ask again.
+**Restart Claude Code** in that project. To queue another project, run `install.cmd` again from there;
+it offers the folder you chose before.
+
+**Then say `resume`.** A new session starts with the queue paused, and Claude is not held to it until
+you do — see *Pausing and resuming*.
 
 **Nothing is added to your `PATH`,** and nothing needs to be: every hook names the binary by its full
 path, and the session-start hook tells Claude where the tool is. There is no `todo` command to type.
@@ -145,7 +152,11 @@ To undo: **`unhook.cmd`**, from the project folder.
 
 ### Where it keeps things
 
-- **One queue per project**, in `<your-project>\.claude\todo.db`. Projects never share a queue.
+- **One queue per project**, in `<your-project>\.private\todo.db`. Projects never share a queue. A queue
+  an older version kept in `.claude\todo.db` is moved there the first time it is opened, and the old
+  file is renamed `todo.db.moved`.
+- **Put `.private/` and `.db/` in the project's `.gitignore`.** The tool does not edit that file for
+  you; it says so at session start while either is missing.
 - **Everything else beside the exe** — `registry.db` (which projects exist), `server.bin` (how to reach
   the server) and `viewer.bin` (the window's settings, such as its collapsed height). Nothing is hidden under your user
   profile, so a portable copy carries its own state.
@@ -155,6 +166,18 @@ To undo: **`unhook.cmd`**, from the project folder.
 in there is no secret from you. It is that a text file invites being opened, and one stray line ending
 saved back changes what it says. If either is damaged the tool reads it as absent and makes a new one.
 
+### Carrying a queue between machines
+
+`todo snapshot` copies the queue to `.db\todo.db`, commits that copy to a branch called `state` without
+touching the branch you have checked out, and pushes `state`. At session start the tool fetches `state`,
+and takes its copy of the queue only when that is newer than the one on this machine; the queue it
+replaces is kept as `.private\todo.db.before`.
+
+**It does not push your queue to a public host on its own.** A queue holds what you typed to Claude, so the
+remote used is one named `real` if the project has it, and otherwise one whose push address is on your
+local network: a private IP address, `localhost` or a path. With neither, as when `origin` is GitHub,
+nothing is fetched or pushed, and the snapshot is committed on this machine only.
+
 ---
 
 ## Wire it into Claude Code
@@ -162,7 +185,7 @@ saved back changes what it says. If either is damaged the tool reads it as absen
 **The installer does this for you.** This section is what it does and why, for anyone who wants to
 check its work or wire a project by hand.
 
-Claude Code can run a command at certain moments — those are **hooks**. This tool is six of them.
+Claude Code can run a command at certain moments — those are **hooks**. This tool is seven of them.
 Nothing happens until they are added, and removing them turns everything off again.
 
 ### What each hook does
@@ -171,19 +194,20 @@ Nothing happens until they are added, and removing them turns everything off aga
 |---|---|---|
 | `UserPromptSubmit` | every time you send a message | Records your message verbatim, then prints one line naming the head of the queue. Claude Code puts that line into the conversation, so the session is told what it is supposed to be working on — and nothing else, so it cannot skip ahead. |
 | `Stop` | when Claude tries to end its turn | Checks whether work is outstanding. If it is, the tool **refuses**, and Claude is handed the reason and pushed back to the queue. This is the part that makes the queue binding rather than advisory. |
-| `PreToolUse` | before Claude edits a file or runs a command | Checks whether anything you said is still untriaged. If it is, the tool **denies the call** and tells Claude to deal with your message first. `Stop` can only refuse at the *end* of a turn, by which point the work has already been chosen; this refuses at the moment of choosing. `todo` commands themselves are never denied, and reading is never denied. |
+| `PreToolUse` | before Claude edits a file or runs a command | Picks up a message you typed while Claude was working and **tells Claude about it at the next call**, along with any reply you left in the window. It does not refuse a call because a message is waiting; it did once, and that cost more than it saved. It **denies** a call in four cases only: a message of yours has been held up for three minutes, so the turn must end to deliver it; a task has just finished and the context is about to be compacted; another Claude session is working this queue and this one tries to start a task; or the edit is to a `next.md` the project has retired. In the first two, `todo` commands still pass. |
 | `SessionStart` | when a session starts, resumes, or is cleared | Runs `todo-startup.exe`, which makes sure the server and one viewer are up, and **prints the guidance that tells Claude how to work the queue** — see below. **Never point a hook straight at a program that keeps running** — `todo-ui.exe` or `todo-server.exe`. Claude Code waits for a hook to exit *and* for its output pipe to close, and a program still running holds that pipe open for ever. That is a frozen session, and it is why `todo-startup.exe` exists. |
 | `SessionEnd` | when a session ends | Tells the server this project is no longer being worked, so it can let go of the queue it was holding in memory. |
 | `PostToolUse` | after a `git commit`, and nothing else | Adds the commit to the thread of the task in progress, so the task's history says which commit did it. The `if` filter means Claude Code starts the hook for a commit only; every other command pays nothing. |
+| `PermissionRequest` | when Claude Code is about to show a permission dialog | Marks the project in the viewer as asking for permission, with the tool and the time. It **never answers the dialog**, and it prints nothing. |
 
-`UserPromptSubmit` and `Stop` are the minimum. `PreToolUse` is what makes the queue bite *before* work
-starts rather than after. `SessionStart` is where the guidance comes from, so leaving it out means
-Claude is held to a queue nobody has explained to it. `SessionEnd` and `PostToolUse` are housekeeping:
-leave them out and nothing is enforced any less.
+`UserPromptSubmit` and `Stop` are the minimum. `PreToolUse` is what gets a message typed mid-turn to
+Claude in seconds rather than at the end of the turn. `SessionStart` is where the guidance comes from, so
+leaving it out means Claude is held to a queue nobody has explained to it. `SessionEnd`, `PostToolUse` and
+`PermissionRequest` are housekeeping: leave them out and nothing is enforced any less.
 
 ### What goes in the `command` field, exactly
 
-Six commands, and nothing else. Quote the path if your folder has a space in it:
+Seven commands, and nothing else. Quote the path if your folder has a space in it:
 
 ```
 <your folder>/todo-startup.exe               for SessionStart   <- the launcher, no arguments
@@ -192,6 +216,7 @@ Six commands, and nothing else. Quote the path if your folder has a space in it:
 <your folder>/todo-cli.exe hook stop         for Stop
 <your folder>/todo-cli.exe hook sessionend   for SessionEnd
 <your folder>/todo-cli.exe hook posttooluse  for PostToolUse
+<your folder>/todo-cli.exe hook permission   for PermissionRequest
 ```
 
 The whole file, if you are writing it by hand — change `C:/todo` to your folder. Note the **matcher**
@@ -220,6 +245,9 @@ on `PreToolUse`, so the gate only sees the calls that change things:
       { "matcher": "Bash",
         "hooks": [ { "type": "command", "if": "Bash(git commit*)",
                      "command": "C:/todo/todo-cli.exe hook posttooluse" } ] }
+    ],
+    "PermissionRequest": [
+      { "hooks": [ { "type": "command", "command": "C:/todo/todo-cli.exe hook permission" } ] }
     ]
   }
 }
@@ -323,8 +351,10 @@ todo add "the archive should collapse like the queue rows do"
 todo list
 ```
 
-Claude then drives `next`, `done`, `block` and `resume` itself as it works. You mostly use `add`,
-`list`, and the viewer.
+Claude then drives `next`, `done`, `question` and `block` itself as it works. You mostly type to Claude
+as usual, and use the viewer.
+
+This is what `todo help` prints. **RB in it is you**: the tool names its human by its author's initials.
 
 ```
 todo - a per-repo task queue, worked in the order it was given.
@@ -332,36 +362,69 @@ todo - a per-repo task queue, worked in the order it was given.
   add       queue something at the tail of the list, or as a part of another task
   next      start the head task; refused if one is already in progress
   done      finish the task in hand, or one named by id, with a note on what was done; --next starts the head too
-  block     park the task in hand, or one named by id, recording what it waits on
-  resume    un-park a blocked task, back at the head
-  bump      move a task to the head - the only way to reorder
+  block     block <a> <b>: a must be done before b (here or another repo); block <id> --on "<what>": it waits on something outside the queue; block <id> --until <when>: not before that time; --drop takes any of them back
+  resume    un-park a question, or clear an --on or --until wait - it stays in its place
+  bump      move a task to the head - RB's; --per <his message> when he asked for it
   drop      retire a task unworked, with an optional note saying why
   list      the whole queue, in order - for when the SHAPE is the question; next or current is the cheaper answer to "what now"
   current   the one-line summary the prompt hook prints - one line, and it needs no argument
-  hook      answer a Claude Code hook: prompt, stop, sessionstart, pretooluse, sessionend, posttooluse
-  hold      let the turn end even though work remains, with a reason RB can see
+  hook      answer a Claude Code hook: prompt, stop, sessionstart, pretooluse, sessionend, posttooluse, permission
+  hold      renamed endturn - the old name works for one release
   help      this list; --help and -h do the same
-  go        lift a hold and re-arm the stop gate
+  go        lift an endturn and re-arm the stop gate
   promote   turn a capture into real tasks, in your own words - one argument per task; --group makes them parts of one; --next starts the head too
-  prune     trim archived work older than 90 days, or a given number
+  prune     trim archived work older than 90 days, or a given number, into plan/todo-archive-<date>.md
   future    work with no repo yet: list it, add to it, drop from it
   capture   record something said, verbatim, without deciding about it yet
   comment   add a remark to the thread on a task, without changing its state
   thread    read one task and everything said about it; marks RB's replies read
-  needs     record that one task cannot be worked until another leaves the queue, here or in another repo
+  needs     record that one task cannot be worked until another leaves the queue, here or in another repo; --drop takes it back
   archive   what has left the queue, completed or dropped, newest first - the dearest call there is; thread <id> is the cheap way to ask about one task
   version   which build this is; --version and -v do the same
-  pause     put the task in hand back in the queue, unstarted, keeping its place
+  pause     renamed putback - the old name works for one release
   login     tell the server this repo is being worked, so it holds the queue open
   logout    tell the server this repo is finished with, so it lets the queue go
   fact      pin, list or drop a fact about where this repo stands - shown at every session start
   import    turn a next.md's unchecked lines into tasks, RB's into tasks for RB
-  milestone add a milestone - a point in the order that is not work; next stops there for RB's review
-  link      tie a task to a milestone: the milestone waits on it, and it moves ahead of it
+  milestone add a milestone - a heading that closes itself when its work is done; --review makes it stop the queue for RB's review
+  link      retired - a milestone is a heading: add --under it, or under <id> <milestone> --per
+  plan      a heading and its parts as a plan file - "## Task N" per part, as the superpowers scripts read it; printed, or written inside the repo
+  move      reorder a task among its siblings - only on RB's word, cite it with --per
+  under     put a task under a heading, or back at the top - only on RB's word, cite it with --per
+  turn      switch a task on or off - only on RB's word, cite it with --per
+  review    turn a milestone's stop for review on or off - only on RB's word, cite it with --per
+  stop      stop the queue until RB starts it: next refuses, the stop gate stops nagging - only on RB's word, cite it with --per; --endofday also queues the teardown tasks, which next still starts
+  start     lift RB's stop - only on his word, cite it with --per
+  endturn   let the turn end even though work remains, with a reason RB can see
+  putback   put the task in hand back in the queue, unstarted, keeping its place
+  question  park the task in hand, or one named by id, with a question for RB - his answer puts it back in its place
+  snapshot  end of day: copy the queue to .db/todo.db, commit it to the state branch without a checkout, and push it with the repo
+  unlock    end the lock of a dead session holding this repo, so the next session can work - only on RB's word, cite it with --per
+  delivered Claude Code has delivered what it held for a session: empty that session's held list, which a drifted one needs; bare, it lists the sessions holding anything
+  reopen    bring a finished or dropped task back from the archive, pending at the tail, with the reason it is not finished
+  template  tasks that queue themselves: every n days, at the first call of each day, or at stop --endofday - add, drop and switch only on RB's word, cite it with --per; list shows them
+  phrase    phrases watched for in Claude's replies, each with an action: note puts the sentence on the task in progress, tell also puts it in front of Claude - change only on RB's word, cite it with --per; list shows them
+  adopt     replace this repo's queue with the snapshot at a git ref, older or newer, keeping one backup - only on RB's word, cite it with --per
 
-The queue lives in <repo>/.claude/todo.db, one per working copy.
+The queue lives in <repo>/.private/todo.db, one per working copy.
 Exit codes: 0 fine, 1 usage or refused, 2 the Stop hook holding a turn open.
 ```
+
+**`--per` is how the queue's shape stays yours.** Claude may add and finish work, but it may not reorder
+the queue, switch a task off or stop the queue unless it names the message of yours that asked for it.
+Its one liberty is `bump`, for a task that is holding up other queued work.
+
+### Pausing and resuming
+
+The queue is either running or paused, and it is your word that changes it. Send a message that is
+**only** `pause`, `stop`, `hold` or `end of day` and it pauses; only `resume`, `start` or `carry on` and it
+runs again. "Please", "the queue" and "for now" may be added. A longer message is an ordinary one: *stop
+using python* is about python. The viewer has the same switch on each project.
+
+- **A new session starts paused**, unless another session is already working the project. Resuming,
+  clearing or compacting a session carries on as it was.
+- **Paused means silent.** Every hook prints nothing and refuses nothing. Your messages are still
+  recorded, and are waiting to be sorted when you resume.
 
 ### The viewer
 
@@ -426,37 +489,34 @@ One instruction is often several pieces. `todo promote --group "<the whole thing
   Folding hides detail, and a question waiting on you is not detail. Quiet parts fold away as before.
 - **The parts are the work.** `next` hands them over one at a time and never the heading, and the
   heading closes itself when the last part is retired. Dropping a heading takes its parts with it.
-- Park a heading with `block` and its parts stop being startable, saying `waits on #44` — a group
+- Park a heading with `question` and its parts stop being startable, saying `waits on #44` — a group
   whose premise is in question is not work to get on with.
+- **Groups nest.** A part can be a heading with parts of its own, and a heading that is switched off
+  switches off everything under it.
 
-#### Milestones, since 1.2.36
+#### Milestones
 
-A **milestone** is a row in the queue that is not work — a label such as `v1`, with a place in the
-order like any task. When Claude reaches one, **the queue stops there for your review.**
+A **milestone** is a heading with a flag: a label such as `v1`, with the work that makes it up as its
+parts. It **closes itself** when its last part is finished, and by default nothing stops for it.
 
 ```
-todo milestone "v1"                 a milestone at the tail, as add puts a task there
-todo link 31 40                     milestone #40 waits on task #31, which moves ahead of it if it was behind
-todo add "write the notes" --for 40 add, then link
+todo milestone "v1"                  a milestone at the tail, as add puts a task there
+todo add "write the notes" --under 40   a part of milestone #40
+todo milestone "v2" --review         one that stops the queue for your review
 ```
 
-- **It is a wall.** Nothing behind an open milestone can be started, except the tasks linked to it —
-  those are its own work, wherever they stand. Linking is optional: a task already ahead of it is done
-  first because that is what order means. The link matters for a task that is parked or switched off,
-  so the milestone waits for it rather than being reached with it unfinished.
-- **Reaching it parks it.** `next` does not start a milestone; it blocks it with *"Milestone v1
-  reached. Review, then tick it to let the queue past."*, and the `Stop` gate lets the turn end —
-  stopping is the point. The queue line says `milestone v1 reached, waiting on your review`.
-- **Only you let the queue past.** Tick it in the viewer, or answer in its reply box. Claude's own
-  `done` or `drop` on a milestone is refused unless you have replied since it was reached, so the
-  session that was stopped is never the one deciding to go on. `resume` is no way round it either:
-  the next `next` parks it again.
-- **In the viewer** a milestone is a divider across the queue — a flag and the label in bold, with
-  `2 linked still open` while its linked work is unfinished — and the rows behind it read
-  `waiting`, `behind milestone v1`. Switch a milestone off and it stops being a wall; drag it and the
-  wall moves with it.
+- **With `--review`, the queue stops there.** Nothing after it can be started while it is open. When its
+  last part is finished it parks instead of closing, with *"Milestone v2 reached. Review, then tick it to
+  let the queue past."*, and the `Stop` gate lets the turn end.
+- **Only you let the queue past.** Tick it in the viewer, or answer in its reply box. Claude's own `done`
+  or `drop` is refused until you have replied, so the session that was stopped is never the one deciding
+  to go on. You can turn the stop on or off for an existing milestone from its menu in the viewer.
+- **An empty milestone** is a placeholder. It stays until something goes under it, or you tick it.
+- **In the viewer** a milestone is a divider across the queue — a flag and the label in bold, with its
+  parts indented beneath it like any group.
 
-No dates, no nesting, no percentages. A milestone is a point in the order, nothing more.
+Before milestones became headings, `todo link` and `add --for` tied tasks to one. Both are retired, and
+an older queue is converted when it is opened.
 
 #### Tasks for you, facts, and importing a list
 
@@ -467,13 +527,18 @@ No dates, no nesting, no percentages. A milestone is a point in the order, nothi
   fresh session knows it without being told. `todo fact` lists them; `todo fact <key> --drop` removes one.
 - **`todo import next.md`** turns the unchecked `- [ ]` lines of a markdown to-do list into tasks, at
   the tail and in file order — a one-off for moving an old list into the queue. A line under a heading
-  that says `RB` becomes a task for you: the tool still names its human by its author's initials in a
-  few places, this and some of the help text among them.
+  that says `RB` becomes a task for you: the tool names its human by its author's initials.
+- **`todo template`** holds tasks that queue themselves: every so many days, at the first call of each
+  day, or when you end the day. There is no timer; it is checked when the queue is next used.
+- **`todo phrase`** holds phrases to watch for in Claude's replies, such as *just in case*. Each one either
+  notes the sentence on the task in progress, or also puts it back in front of Claude. A new queue
+  has none; add them in the viewer, or ask Claude to.
 
-### Answering a blocked task, in the viewer
+### Answering a question, in the viewer
 
-When Claude parks a task with `block "<reason>"`, that reason is a question. The viewer gives you a box
-to answer it **against the task**, rather than in the chat:
+When Claude needs a decision it parks the task with `question`, in at most 200 characters, with the
+choices labelled A and B. The viewer gives you a box to answer it **against the task**, rather than in
+the chat, and your answer puts the task back in its place in the queue:
 
 - Your reply is attached to the task, so there is no doubt which of five parked things you meant.
 - The `Stop` gate will not let the turn end while a reply is unread, so an answer cannot be missed.
@@ -490,12 +555,12 @@ is **who has to act**:
 
 | | colour | the row says | who acts |
 |---|---|---|---|
-| **blocked** | amber | `blocked #12: which cutoff?` | **you** — answer it in the box under the row |
+| **question** | amber | the question itself | **you** — answer it in the box under the row |
 | **hold** | rose | `hold: A or B?` | **you** — the whole project has stopped, and this question belongs to no single task |
-| **waiting** | slate, deliberately quiet | `waits on gaia #34` | **nobody** — it clears when the other task leaves its queue |
+| **waiting** | slate, deliberately quiet | `waits on gaia #34` | **nobody** — it clears when the other task leaves its queue. A task can also wait on something outside the queue, or for a time of day |
 
 A task can be two of these at once — parked *and* waiting on something — and the row then shows both,
-each in its own colour, rather than picking one. The header counts `blocked` and `hold` separately, and
+each in its own colour, rather than picking one. The header counts questions and holds separately, and
 a project stopped on either marks its tab, so you can see it without selecting it.
 
 ---
@@ -509,10 +574,10 @@ a project stopped on either marks its tab, so you can see it without selecting i
 | **thinking** | captured verbatim from something you said. Not work yet — nobody has decided anything about it. |
 | **next / 2nd / 3rd…** | queued work, in the order you gave it. |
 | **active** | being worked. Only ever one at a time, enforced by the database, not by good intentions. |
-| **blocked** | parked with a question for **you**, and nothing else. Since 1.2.6 that is the whole of what blocked means. |
-| **waiting** | queued, but held up by another task — here or in another project. Nobody has to do anything; it clears when the other task leaves its queue. |
+| **question** | parked with a question for **you**, and nothing else. `todo list` calls it blocked. |
+| **waiting** | queued, but held up by another task — here or in another project — or by something outside the queue, or until a set time. |
 | **off** | you have held it back. *Not yet*, rather than *never*. Sorts to the bottom and is skipped. |
-| **milestone** | not work: a point in the order where the queue stops for your review. Reached, it is parked until you tick it or reply. |
+| **milestone** | not work itself: a heading that closes when its parts are done, or stops the queue for your review if you asked it to. |
 
 Finished and abandoned work leaves the queue and lands in an **archive**, marked `done`, `zapped` or
 `moved`, with a note. The viewer shows it, collapsed, below the live list.
@@ -521,8 +586,8 @@ Finished and abandoned work leaves the queue and lands in an **archive**, marked
 
 Everything you type is recorded before anyone judges it. That is the point: a receipt, not a
 commitment. A capture can never become the next task by itself and is never announced to Claude as work.
-Later it is either **promoted** into a properly worded task, or dropped — and dropping archives it, so
-even a discarded remark can be found again.
+In the same turn it is either **promoted** into a properly worded task, or marked `done` with a note if it
+was a question or a remark that has been dealt with. Either way it can be found again.
 
 **Promoting takes as many tasks as the message contained**, in one transaction:
 
@@ -538,10 +603,9 @@ New instructions go to the **tail**, not the head. That is deliberate, and it is
 you interrupted with something new, and the thing being worked when you interrupted must not be the
 thing that gets forgotten.
 
-**The `PreToolUse` gate is what makes this happen before the work rather than after.** While a capture
-is untriaged, an `Edit`, `Write` or `Bash` call is denied outright and the refusal says what to run.
-`Stop` can only object at the *end* of a turn, by which point the work has already been chosen — which
-is how you get four thinking rows and a session that answered the first thing it saw.
+**The `Stop` gate is what makes sure of it.** A turn cannot end while a message of yours is untriaged.
+An earlier version also refused every edit until the message was sorted; that was 122 refusals in two
+days, each a wasted round trip, so now Claude is told about the message and the turn is held instead.
 
 ### The stop gate
 
@@ -549,13 +613,14 @@ At the end of every turn, Claude Code asks the tool whether it may stop. The too
 outstanding — work in progress, work merely queued, a message still sitting untriaged, or a reply of
 yours that has not been read — and Claude is handed the reason and pushed back to the queue.
 
-It also **reads the session transcript** at this point, to catch the messages you typed while Claude was
-already working. Claude Code does not raise the prompt hook for those, so without this they never reached
-the queue at all.
+It also **reads the session transcript**, here and before each edit or command, to catch the messages you
+typed while Claude was already working. Claude Code does not raise the prompt hook for those, so without
+this they never reached the queue at all.
 
 That has to be escapable, so:
 
-- **A hold.** `todo hold` lets a turn end with work outstanding. Your next message lifts it, so a hold
+- **Pausing.** Say `pause` and the gate stands aside until you say `resume`.
+- **A hold.** `todo endturn` lets a turn end with work outstanding. Your next message lifts it, so a hold
   ends a *run*, not the feature. A hold with a reason is a question, so the viewer shows it with a box
   to answer in: what you type is recorded exactly as a typed message would be, and the hold lifts.
 - **A stand-down.** After several consecutive refusals with nothing completed, the gate gives up and
@@ -574,16 +639,19 @@ between tasks to compact in. So:
 
 - **todo's half**, in the binaries. After a `done` — a real completion, not a `drop` and not your
   tick in the viewer — the `Stop` gate lets the turn end **once**, and leaves the finished task's id in
-  `<project>\.claude\compact.due`. It does that only when nothing is in progress, something can be
-  started, nothing you said is untriaged or unread, and the mod has said it is alive in *this*
-  session. Any of those missing, and the gate refuses exactly as it always has.
-- **The mod's half**, `todo-compact`, a Claude Code mod. When the turn ends it reads `compact.due`;
+  `<project>\.claude\compact-<session>.due`. It does that only when there is work to carry on with,
+  nothing you said is untriaged or unread, and the mod has said it is alive in *this* session. Any of
+  those missing, and the gate refuses exactly as it always has.
+- **The mod's half**, `todo-compact`, a Claude Code mod. When the turn ends it reads that file;
   if the context is over `minPercent` of the window it compacts, and then — **always, on every path,
   error included** — it submits a `[todo-compact]` prompt that starts the next turn and carries on with
-  the queue. todo knows that prompt for machinery and does not record it as yours.
+  the queue. todo knows that prompt for machinery and does not record it as yours. If no turn starts from
+  it the mod sends it again, up to four times, and not at all once you have paused the queue.
 
-**A missing or broken mod costs the compaction, never the flow.** Without it, `compact.alive` never
-names the session, and the queue drains in one turn as before. A mod that fails after saying it is
+Each session has its own pair of files, so two sessions in one project do not take each other's turn.
+
+**A missing or broken mod costs the compaction, never the flow.** Without it, there is no
+`compact-<session>.alive` for the session, and the queue drains in one turn as before. A mod that fails after saying it is
 alive costs one quiet turn end, because the gate clears the flag itself rather than trusting the mod to.
 
 **The switch is a file**, read on every use by both halves:
@@ -632,7 +700,7 @@ Claude Code loads as it is. Without it the todo half is inert and changes nothin
    It has to be the user settings: the engine does not read this key from a project's.
 3. **Switch it on**, for every project or for one: `{ "enabled": true, "minPercent": 10 }` in
    `%USERPROFILE%\.claude\compact.json`, or in `<project>\.claude\compact.json`.
-4. **Restart Claude Code.** The mod writes `<project>\.claude\compact.alive` when a session starts;
+4. **Restart Claude Code.** The mod writes `<project>\.claude\compact-<session>.alive` when a session starts;
    that file appearing is how you know it loaded. The first `done` after that should add a line to
    `compact.log`.
 
@@ -642,17 +710,17 @@ enough, and the queue goes back to draining in one turn.
 ### Housekeeping
 
 The archive is trimmed by **age, not row count** — a busy week must not evict a quiet month. It
-happens on an ordinary command, at most once a month, with no daemon and nothing scheduled. Each
-queue is also backed up daily, using SQLite's own consistent-snapshot mechanism rather than a file
+happens on an ordinary command, at most once a month, with no daemon and nothing scheduled. What is
+trimmed is written to `<project>\plan\todo-archive-<date>.md` first, and if that file cannot be written
+nothing is trimmed. Each queue is also backed up daily, using SQLite's own consistent-snapshot mechanism rather than a file
 copy.
 
 ---
 
 ## What has been tested
 
-**999 automated tests** (829 command line and server, 170 viewer, counted 2026-10-18), all green, both
-packages analyzer-clean, plus 7 for the `todo-compact` mod. They
-are aimed at the paths that actually run rather than at a coverage percentage:
+**About 1,400 automated tests** (some 1,200 for the command line and server and 200 for the viewer,
+counted 2026-12-29), and more for the Rust client and the `todo-compact` mod. They are aimed at the paths that actually run rather than at a coverage percentage:
 
 - **The hook contracts**, driven as real processes rather than function calls — because the agreement
   with Claude Code is *"exit 2 with the reason on stderr"*, which is a claim about a process. Tests
@@ -675,11 +743,10 @@ are aimed at the paths that actually run rather than at a coverage percentage:
   pair alone could find: the Rust client still reading the old endpoint file on the day the format
   changed, and the same client hanging any caller that waits on its process group.
 
-Beyond the automated tests, every release is exercised by hand before it is published:
+Beyond the automated tests, these have been exercised by hand, though not all of them for every release:
 
 - **The hooks driven in a live Claude Code session** — the queue line injected into a real prompt,
-  the stop gate refusing a real attempt to end a turn, the `PreToolUse` gate denying a real `Edit` while
-  a message sat untriaged, and the viewer opening from a cold start without hanging the session.
+  the stop gate refusing a real attempt to end a turn, and the viewer opening from a cold start without hanging the session.
 - **The whole release unzipped and installed as a stranger would.** Unzip to one folder, run
   `install.cmd` into a second, against a third project that already had unrelated hooks and settings of
   its own: our hooks were added, the unrelated ones survived, a second run produced no duplicates,
@@ -688,10 +755,9 @@ Beyond the automated tests, every release is exercised by hand before it is publ
 - **`--help` and `--version` run from a directory the user cannot write to** (`C:\Windows\System32`),
   because those are the first commands anyone runs and neither must need a queue. They are answered
   before the tool opens SQLite at all, which is what makes that true rather than merely likely.
-- **The `PreToolUse` gate driven against real command lines**, not invented ones. Its allow-list was
-  wrong four times over — first token only, then pipes into read-only filters, then shell punctuation
-  inside quoted arguments, then a missing `echo` — and each fault was found by an ordinary command
-  being refused, not by reading the code.
+- **The `PreToolUse` gate driven against real command lines**, not invented ones. When it still refused
+  edits over an untriaged message its allow-list was wrong four times over, and each fault was found by an
+  ordinary command being refused, not by reading the code.
 
 ---
 
@@ -704,13 +770,11 @@ Being straight with you about what it does not do:
   not built.
 - **Messages typed mid-turn arrive late, not never.** Claude Code raises the prompt hook for a *new*
   message only, so anything you type while Claude is already working is invisible to it at the time. The
-  `Stop` hook now reads the session transcript and picks those messages up at the **end of the turn**, so
-  they do land in the queue — but they land after the turn that should have handled them, and that is the
-  best a hook can do. Nothing is silently lost; it is simply recorded a turn later than you said it.
-- **The `PreToolUse` gate is strict, and strict cuts both ways.** It refuses edits while a message is
-  untriaged, which is the point, but a hook that can refuse tool calls is a hook that can get in your
-  own way. It fails open — any error and the call is allowed — and `unhook` removes it. Leave it out of
-  your settings if you would rather it only nagged at the end of a turn.
+  tool reads the session transcript at Claude's next edit or command, and again at the end of the turn, and
+  picks those messages up there. Claude Code can also hold a message back for minutes; after three, the
+  tool makes the turn end so that it is delivered.
+- **A hook that can refuse a call can get in your way.** `PreToolUse` refuses in only a few cases (see
+  *What each hook does*), it fails open — any error and the call is allowed — and `unhook` removes it.
 - **It cannot make Claude competent**, only orderly. It stops work being forgotten or declared
   finished early. It does not check that the work was any good.
 - **The queue is per working copy.** Two clones of one project have two separate queues.

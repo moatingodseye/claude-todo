@@ -3,7 +3,7 @@
 # Run install.cmd rather than this directly - it sets the execution policy for you.
 #
 # ONE QUESTION: which folder the tool goes into. Everything follows from that single answer - the
-# binaries land there, `configuration.json` is written there, and the four hook entries are GENERATED
+# binaries land there, `configuration.json` is written there, and the six hook entries are GENERATED
 # from it. RB, 2026-08-25: *"install asks 1 question what path are you putting the tool into,
 # everything goes into that folder, from that the configuration.json can be created in the folder and
 # the hooks made. done."*
@@ -13,10 +13,10 @@
 # unzipped into, because the tool is portable by construction - `registry.db`, `server.bin` and
 # `viewer.bin` all live beside the exe - so unzip-and-run is a real answer rather than a cop-out.
 #
-# Nothing goes on PATH. All four hooks call the binary by its absolute path, and the session-start
+# Nothing goes on PATH. All six hooks call the binary by its absolute path, and the session-start
 # text names the folder, so a bare `todo` was never needed.
 #
-# TWO SCOPES, and per project is still the default. `-Global` writes the four hooks into
+# TWO SCOPES, and per project is still the default. `-Global` writes the six hooks into
 # `%USERPROFILE%\.claude\settings.json` instead, so every project you open gets the queue without
 # being wired one at a time. RB asked for it on 2026-08-28: *"deploy todo to the global hooks
 # please"*. Per project remains the default because scope is what decides whether you can escape a
@@ -24,7 +24,7 @@
 # of, and the same gate in EVERY repo is not.
 #
 # **The two scopes ADD UP rather than override.** Claude Code runs the project's hooks and the
-# global ones, so a repo wired both ways runs each of the four TWICE - two captures per message, two
+# global ones, so a repo wired both ways runs each of the six TWICE - two captures per message, two
 # gate checks per tool call. Take the project ones out with `unhook.ps1 -Scope project` in each
 # project you have already wired. This script says so on the way out; it deliberately does not go
 # and scrub other people's project files on its own, because it has no list of them - the wiring is
@@ -61,10 +61,13 @@ $binaries = @(
     'todo-startup.exe', # the launcher - the ONLY program that starts anything; see design.md,
                         #   *Who starts the server*. SessionStart calls this, not the CLI
     'todo-server.exe',  # the resident server; owns SQLite. sqlite3.dll is Enigma-packed INSIDE it
-    'todo-ui.exe'       # the viewer. flutter_windows.dll and data\ are Enigma-packed INSIDE it
+    'todo-ui.exe',      # the viewer. flutter_windows.dll and data\ are Enigma-packed INSIDE it
+    'todo-web.exe'      # the browser relay; the Flutter WEB bundle is Enigma-packed INSIDE it, the
+                        #   same way and for the same reason. todo-startup launches it and it sits
+                        #   idle until a browser arrives - RB, 2026-09-18
 )
 
-# **FOUR FILES, AND NOT ONE DLL. RB, 2026-08-26: *"i want standalone things that dont need anything
+# **FIVE FILES, AND NOT ONE DLL. RB, 2026-08-26: *"i want standalone things that dont need anything
 # extra installed!"*** This list carried `sqlite3.dll` and `flutter_windows.dll` until then, and the
 # install wrote a `data\` tree beside them.
 #
@@ -81,14 +84,29 @@ $binaries = @(
 #
 # This was `@('data')` - the viewer's Flutter assets, copied as a tree beside the exe because Flutter
 # resolves `data\` relative to the executable. It is inside `todo-ui.exe` now, which is what makes the
-# install folder strictly flat: four files, nothing else, nothing to keep together.
+# install folder strictly flat: five files, nothing else, nothing to keep together.
 $folders = @()
+
+# **The todo-compact mod - `#647`, RB 2026-10-18: *"i want the mod and compact variant deployed!"***
+# A release asset cannot be a folder, so the mod ships as three flat files and is BUILT into
+# `<tool>\todo-compact\` here: release name -> where it goes inside the mod folder. Named one by one,
+# like the binaries. See design.md, *Shipped by the installer*.
+$modfiles = [ordered]@{
+    'todo-compact.plugin.json' = '.claude-plugin\plugin.json'
+    'todo-compact.hooks.json'  = 'hooks\hooks.json'
+    'todo-compact.register.ts' = 'hooks\register.ts'
+}
+
+# The user's Claude folder. `CLAUDE_CODE_PLUGIN_DIRS` is read from its settings file and nowhere else, so
+# the mod is loaded from there whatever scope the hooks go to. TODOUSERCLAUDE exists only so a test can
+# point this somewhere that is not the real one.
+$userclaude = if ($env:TODOUSERCLAUDE) { $env:TODOUSERCLAUDE } else { Join-Path $env:USERPROFILE '.claude' }
 
 # Which binary the hooks name. RB, 2026-08-25: "rust replaces dart cli not just for some things do
 # it!" - measured at median 92 ms against the Dart client's 176 ms, and `PreToolUse` fires on every
 # gated tool call, so it is hundreds of invocations a session rather than a handful.
 #
-# FOUR binaries since 2026-08-26 - the launcher joined them. The Dart client is still not one of
+# FIVE binaries - the launcher joined on 2026-08-26 and the browser relay on 2026-09-18. The Dart client is still not one of
 # them: it is the other implementation of wire.md and it still exists
 # - but it is NOT installed, on RB's ruling of 2026-08-25: "you said it was working so why deploy it at
 # all?". Both bugs the two-client pair has caught were caught by the SUITE in the source tree, so the
@@ -96,17 +114,29 @@ $folders = @()
 # second binary to keep version-locked, and a real chance of hooks wired to the slower client.
 $hookbinary = 'todo-cli.exe'
 
-# The four hooks, generated from the answer. Kept in step with unhook.ps1, which removes exactly these.
+# The seven hooks, generated from the answer. Kept in step with unhook.ps1, which removes exactly these.
 function Hookentries([string]$exe, [string]$startup) {
     return @(
         # **SessionStart runs the LAUNCHER, since 2026-08-26.** It ensures the server, then relays
         # `todo-cli hook sessionstart` itself - so the guidance still arrives, but the server is up
         # before anything asks for it. One hook rather than two, so the order cannot be a race.
-        @{ Event = 'SessionStart';     Matcher = '';  Command = "$startup" },
-        @{ Event = 'UserPromptSubmit'; Matcher = '';  Command = "$exe hook prompt" },
+        # The path QUOTED - #636. A folder with a space in it ("C:/Users/First Last/...") is otherwise
+        # split by the shell that runs the hook, and every hook fails. Double quotes mean the same thing
+        # in bash and in cmd, either of which may be the one running it.
+        @{ Event = 'SessionStart';     Matcher = '';  Command = "`"$startup`"" },
+        @{ Event = 'UserPromptSubmit'; Matcher = '';  Command = "`"$exe`" hook prompt" },
         @{ Event = 'PreToolUse';       Matcher = 'Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell';
-                                                      Command = "$exe hook pretooluse" },
-        @{ Event = 'Stop';             Matcher = '';  Command = "$exe hook stop" }
+                                                      Command = "`"$exe`" hook pretooluse" },
+        @{ Event = 'Stop';             Matcher = '';  Command = "`"$exe`" hook stop" },
+        # Wired by hand on the live machine and never by this script, until 2026-10-11 (#538): the
+        # installer and the machine had drifted apart.
+        @{ Event = 'SessionEnd';       Matcher = '';  Command = "`"$exe`" hook sessionend" },
+        # A commit comments itself on the task in progress. `If` is the harness's own pre-filter, so the
+        # hook starts only for a commit and every other Bash call pays nothing - #538.
+        @{ Event = 'PostToolUse';      Matcher = 'Bash'; If = 'Bash(git commit*)';
+                                                      Command = "`"$exe`" hook posttooluse" },
+        # A permission dialog is showing: the viewer marks the repo as asking. It answers nothing - #846.
+        @{ Event = 'PermissionRequest'; Matcher = ''; Command = "`"$exe`" hook permission" }
     )
 }
 
@@ -115,15 +145,48 @@ function Hookentries([string]$exe, [string]$startup) {
 # EVERY name we have ever installed under, and the retired ones are never removed: an upgrade has to
 # recognise the hooks the PREVIOUS version wrote, or it leaves them behind pointing at a binary that is
 # no longer there. Same lesson as the gate's client allow-list, learned the same day.
-$ours = 'todo\.exe|todocli\.exe|todoserver\.exe|todo-rs\.exe|todoui\.exe|todo-cli\.exe|todo-server\.exe|todo-ui\.exe|todo-startup\.exe|todoui-once|todoui-start|showview'
+$ours = 'todo\.exe|todocli\.exe|todoserver\.exe|todo-rs\.exe|todoui\.exe|todo-cli\.exe|todo-server\.exe|todo-ui\.exe|todo-startup\.exe|todo-web\.exe|todoui-once|todoui-start|showview'
 
 # ---------------------------------------------------------------- the one question
 
+# The folder our binary is wired from in one settings file, or '' - #636. The hooks are the installer's
+# own record of where it put the tool, and the one that survives an upgrade: a new release is unzipped
+# somewhere new, which holds no configuration.json, so reading only that offered the unzip folder and
+# Enter MOVED the tool. Anything unreadable, or a folder that is no longer there, is simply no answer.
+function Installedin([string]$settings) {
+    try {
+        if (-not (Test-Path -LiteralPath $settings)) { return '' }
+        $json = [System.IO.File]::ReadAllText($settings) | ConvertFrom-Json
+        if ($null -eq $json.hooks) { return '' }
+        foreach ($event in $json.hooks.PSObject.Properties) {
+            foreach ($group in @($event.Value)) {
+                foreach ($hook in @($group.hooks)) {
+                    if ($hook.command -match '^\s*"?(.+?)[\\/](todo-cli|todo-startup)\.exe') {
+                        $folder = $Matches[1]
+                        if (Test-Path -LiteralPath $folder) { return $folder }
+                    }
+                }
+            }
+        }
+    } catch {
+        # A settings file that does not parse is not a reason to refuse to install.
+    }
+    return ''
+}
+
 if (-not $To) {
     # A previous answer wins as the suggestion, so re-running is Enter-Enter rather than remembering.
+    # The scope about to be wired first, then the other, then a configuration.json beside this script.
+    $projectsettings = Join-Path ([System.IO.Path]::GetFullPath($(if ($Project) { $Project } else { (Get-Location).Path }))) '.claude\settings.json'
+    $globalsettings = Join-Path $env:USERPROFILE '.claude\settings.json'
+    $order = if ($Global) { @($globalsettings, $projectsettings) } else { @($projectsettings, $globalsettings) }
     $previous = ''
+    foreach ($settings in $order) {
+        $previous = Installedin $settings
+        if ($previous) { break }
+    }
     $existing = Join-Path $source $config
-    if (Test-Path -LiteralPath $existing) {
+    if (-not $previous -and (Test-Path -LiteralPath $existing)) {
         try {
             $previous = ([System.IO.File]::ReadAllText($existing) | ConvertFrom-Json).tool
         } catch {
@@ -173,7 +236,7 @@ function Looksreal([string]$path) {
 
 $samefolder = ([System.IO.Path]::GetFullPath($source)).TrimEnd('\') -ieq $To.TrimEnd('\')
 
-# PRE-FLIGHT, and it has to be a separate pass over all four. Checking inside the copy loop would
+# PRE-FLIGHT, and it has to be a separate pass over all five. Checking inside the copy loop would
 # copy the good ones and then refuse, which is the half-installed state the check exists to prevent -
 # and half-installed is worse than not installed, because the hooks would be wired to a mixture.
 $bogus = @()
@@ -225,6 +288,31 @@ foreach ($name in $folders) {
         Write-Host 'Close the viewer, then run this again.'
         exit 1
     }
+}
+
+# All three or none: a mod missing its plugin.json, or its hooks, loads as nothing or as an error.
+$modfolder = Join-Path $To 'todo-compact'
+$modstate = ''
+if (-not $HooksOnly) {
+    $present = @($modfiles.Keys | Where-Object { Test-Path -LiteralPath (Join-Path $source $_) })
+    if ($present.Count -eq $modfiles.Count) {
+        try {
+            foreach ($name in $modfiles.Keys) {
+                $dest = Join-Path $modfolder $modfiles[$name]
+                New-Item -ItemType Directory -Path (Split-Path -Parent $dest) -Force | Out-Null
+                Copy-Item -LiteralPath (Join-Path $source $name) -Destination $dest -Force
+            }
+            $modstate = 'copied'
+        } catch {
+            Write-Host ''
+            Write-Host "Could not write the todo-compact mod into ${modfolder}: $($_.Exception.Message)"
+            exit 1
+        }
+    } elseif ($present.Count -gt 0) {
+        $modstate = 'partial'
+    }
+} elseif (Test-Path -LiteralPath (Join-Path $modfolder 'hooks\register.ts')) {
+    $modstate = 'there'
 }
 
 if ($HooksOnly) {
@@ -313,7 +401,11 @@ function Wire([string]$path, [string]$exe) {
             }
         }
 
-        $new = [pscustomobject]@{ hooks = @([pscustomobject]@{ type = 'command'; command = $entry.Command }) }
+        $hook = [pscustomobject]@{ type = 'command'; command = $entry.Command }
+        if ($entry.If) {
+            $hook | Add-Member -NotePropertyName if -NotePropertyValue $entry.If -Force
+        }
+        $new = [pscustomobject]@{ hooks = @($hook) }
         if ($entry.Matcher) {
             $new | Add-Member -NotePropertyName matcher -NotePropertyValue $entry.Matcher -Force
         }
@@ -361,7 +453,7 @@ if (-not $NoHooks) {
         # to find the global scope, and the two must name the identical file or the escape hatch
         # scrubs somewhere the installer never wrote.
         $scope = 'global'
-        $where = Join-Path $env:USERPROFILE '.claude'
+        $where = $userclaude
     } else {
         $scope = 'this project'
         $where = if ($Project) { $Project } else { (Get-Location).Path }
@@ -369,6 +461,52 @@ if (-not $NoHooks) {
         $where = Join-Path $where '.claude'
     }
     $wired = Wire (Join-Path $where 'settings.json') $exe
+}
+
+# Load the mod for every session, and turn compaction on where nothing says otherwise. Returns what
+# happened, for the summary.
+function Loadmod([string]$path, [string]$folder) {
+    $parent = Split-Path -Parent $path
+    if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+    $json = $null
+    if (Test-Path -LiteralPath $path) {
+        try {
+            $json = [System.IO.File]::ReadAllText($path) | ConvertFrom-Json
+        } catch {
+            return 'unparsed'
+        }
+    }
+    if ($null -eq $json) { $json = [pscustomobject]@{} }
+    if ($null -eq $json.env) {
+        $json | Add-Member -NotePropertyName env -NotePropertyValue ([pscustomobject]@{}) -Force
+    }
+    $now = [string]$json.env.CLAUDE_CODE_PLUGIN_DIRS
+    # Someone else's mods are in it. The variable is a list, and guessing its separator to append to it
+    # could unload them - so it is left alone and the summary says what to add.
+    if ($now -and ($now.TrimEnd('\', '/') -notmatch '[\\/]todo-compact$')) { return "other:$now" }
+    $json.env | Add-Member -NotePropertyName CLAUDE_CODE_PLUGIN_DIRS -NotePropertyValue $folder -Force
+    [System.IO.File]::WriteAllText($path, ($json | ConvertTo-Json -Depth 100), (New-Object System.Text.UTF8Encoding($false)))
+    try {
+        [void]([System.IO.File]::ReadAllText($path) | ConvertFrom-Json)
+    } catch {
+        return 'broken'
+    }
+    return 'loaded'
+}
+
+$modloaded = ''
+$switchfile = ''
+$switchwritten = $false
+if ((-not $NoHooks) -and $wired -and ($modstate -eq 'copied' -or $modstate -eq 'there')) {
+    $modloaded = Loadmod (Join-Path $userclaude 'settings.json') $modfolder
+    # Only where there is none: a repo or a machine switched off stays off.
+    $switchfile = Join-Path $where 'compact.json'
+    if (-not (Test-Path -LiteralPath $switchfile)) {
+        [System.IO.File]::WriteAllText($switchfile,
+            (([ordered]@{ enabled = $true; minPercent = 10 }) | ConvertTo-Json),
+            (New-Object System.Text.UTF8Encoding($false)))
+        $switchwritten = $true
+    }
 }
 
 # ---------------------------------------------------------------- what happened
@@ -403,11 +541,11 @@ if ($HooksOnly) {
 if ($NoHooks) {
     Write-Host '  No hooks wired (-NoHooks). Re-run from a project to wire one.'
 } elseif ($wired) {
-    Write-Host "  Four hooks wired into $where\settings.json  [$scope]"
+    Write-Host "  Six hooks wired into $where\settings.json  [$scope]"
     if ($Global) {
         Write-Host '  EVERY project gets the queue now, including folders that are not repos.'
         Write-Host ''
-        Write-Host '  The two scopes ADD UP. Any project you wired earlier now runs all four hooks'
+        Write-Host '  The two scopes ADD UP. Any project you wired earlier now runs all six hooks'
         Write-Host '  twice - two captures per message, two gate checks per tool call. In each of'
         Write-Host '  those projects run:  unhook.ps1 -Scope project'
         Write-Host '  which leaves this global wiring in place. A bare unhook.cmd scrubs BOTH.'
@@ -420,6 +558,29 @@ if ($NoHooks) {
 } else {
     Write-Host '  HOOKS NOT WIRED - see above.'
     exit 1
+}
+Write-Host ''
+switch -Wildcard ($modloaded) {
+    'loaded' {
+        Write-Host "  The todo-compact mod is in $modfolder and loads in every new session"
+        Write-Host "  (CLAUDE_CODE_PLUGIN_DIRS in $userclaude\settings.json). After each finished task it"
+        Write-Host '  compacts a large context and carries on with the queue.'
+        if ($switchwritten) {
+            Write-Host "  Turned ON in $switchfile - set `"enabled`": false there to turn it off."
+        } else {
+            Write-Host "  $switchfile was already there and was left as it is."
+        }
+    }
+    'other:*' {
+        Write-Host "  The todo-compact mod is in $modfolder but NOT loaded: CLAUDE_CODE_PLUGIN_DIRS in"
+        Write-Host "  $userclaude\settings.json already holds $($modloaded.Substring(6))."
+        Write-Host "  Add $modfolder to it yourself to load the mod as well."
+    }
+    'unparsed' { Write-Host "  $userclaude\settings.json does not parse, so the todo-compact mod was NOT loaded." }
+    'broken'   { Write-Host "  THE REWRITTEN $userclaude\settings.json DOES NOT PARSE - check its env block."; exit 1 }
+}
+if ($modstate -eq 'partial') {
+    Write-Host '  Only part of the todo-compact mod was in the download, so none of it was installed.'
 }
 Write-Host ''
 Write-Host 'To undo: unhook.cmd, from the project folder.'

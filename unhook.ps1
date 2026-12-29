@@ -60,7 +60,7 @@ $ErrorActionPreference = 'Stop'
 # EARLIER - dropping `todo-rs.exe` the day it became `todo-cli.exe` would leave every hook the previous
 # release wrote pointing at a binary that is gone, which is exactly the hole described above in a third
 # new place. Kept identical to $ours in install.ps1.
-$ours = 'todo\.exe|todocli\.exe|todoserver\.exe|todo-rs\.exe|todoui\.exe|todo-cli\.exe|todo-server\.exe|todo-ui\.exe|todo-startup\.exe|todoui-once|todoui-start|showview'
+$ours = 'todo\.exe|todocli\.exe|todoserver\.exe|todo-rs\.exe|todoui\.exe|todo-cli\.exe|todo-server\.exe|todo-ui\.exe|todo-startup\.exe|todo-web\.exe|todoui-once|todoui-start|showview'
 
 function Scrub([string]$path, [string]$scope) {
     Write-Host ''
@@ -77,18 +77,28 @@ function Scrub([string]$path, [string]$scope) {
         return $false
     }
 
-    if ($null -eq $json.hooks) {
-        Write-Host '  no hooks section - left untouched.'
-        return $true
+    $removed = 0
+
+    # The todo-compact mod, which `install.ps1` loads through this variable since 1.2.38 - `#647`. Only
+    # when it names a todo-compact folder: anyone else's list of mods is theirs.
+    $mods = if ($json.env) { [string]$json.env.CLAUDE_CODE_PLUGIN_DIRS } else { '' }
+    if ($mods -and ($mods.TrimEnd('\', '/') -match '[\\/]todo-compact$')) {
+        $json.env.PSObject.Properties.Remove('CLAUDE_CODE_PLUGIN_DIRS')
+        Write-Host "  removed CLAUDE_CODE_PLUGIN_DIRS: $mods"
+        $removed++
     }
 
-    $removed = 0
+    # No hooks section skips every event below - `$null`'s properties are `$null` - and the env change,
+    # if any, is still written.
+
     # Every event this tool installs a hook into. PreToolUse added 2026-08-21 with the gate that
     # denies edits while a capture is untriaged - and it is the MOST important one to be able to
     # remove, because a hook that refuses tool calls is a hook that can stop you fixing it. Leaving
     # it off this list would have been the same hole as the viewer launcher: an escape hatch
     # reporting success while the thing you needed removing stayed put.
-    foreach ($event in @('SessionStart', 'UserPromptSubmit', 'PreToolUse', 'Stop')) {
+    # SessionEnd and PostToolUse added 2026-10-11 (#538), when install.ps1 started wiring them.
+    # PermissionRequest added with #846.
+    foreach ($event in @('SessionStart', 'UserPromptSubmit', 'PreToolUse', 'Stop', 'SessionEnd', 'PostToolUse', 'PermissionRequest')) {
         if ($json.hooks.PSObject.Properties.Name -notcontains $event) { continue }
 
         $keptgroups = @()
@@ -116,7 +126,7 @@ function Scrub([string]$path, [string]$scope) {
     }
 
     if ($removed -eq 0) {
-        Write-Host '  none of our hooks present - left untouched.'
+        Write-Host '  none of our hooks, nor our mod, present - left untouched.'
         return $true
     }
 
@@ -130,7 +140,7 @@ function Scrub([string]$path, [string]$scope) {
         Write-Host '  REWRITTEN FILE DOES NOT PARSE. Open it and remove the todo entries by hand.'
         return $false
     }
-    Write-Host "  removed $removed hook(s), and the file still parses."
+    Write-Host "  removed $removed entr$(if ($removed -eq 1) { 'y' } else { 'ies' }), and the file still parses."
     return $true
 }
 
