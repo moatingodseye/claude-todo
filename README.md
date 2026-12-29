@@ -171,7 +171,9 @@ saved back changes what it says. If either is damaged the tool reads it as absen
 `todo snapshot` copies the queue to `.db\todo.db`, commits that copy to a branch called `state` without
 touching the branch you have checked out, and pushes `state`. At session start the tool fetches `state`,
 and takes its copy of the queue only when that is newer than the one on this machine; the queue it
-replaces is kept as `.private\todo.db.before`.
+replaces is kept as `.private\todo.db.before`. If the remote cannot be reached, the copy is still
+committed on this machine and the command says so, after waiting up to 90 seconds since 1.2.64; run it
+again once the remote is back.
 
 **It does not push your queue to a public host on its own.** A queue holds what you typed to Claude, so the
 remote used is one named `real` if the project has it, and otherwise one whose push address is on your

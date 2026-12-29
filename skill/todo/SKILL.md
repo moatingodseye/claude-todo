@@ -1,6 +1,6 @@
 ---
 name: todo
-description: Drive the claude-todo queue - the per-repo task queue enforced by six Claude Code hooks, which refuse rather than remind. Use whenever a QUEUE line appears, when a tool call is refused with a queue reason, when the user gives new instructions to record, when work starts, finishes or gets stuck, and before ending a turn with work outstanding.
+description: Drive the claude-todo queue - the per-repo task queue enforced by Claude Code hooks, which refuse rather than remind. Use whenever a QUEUE line appears, when a tool call is refused with a queue reason, when the user gives new instructions to record, when work starts, finishes or gets stuck, and before ending a turn with work outstanding.
 ---
 
 # claude-todo — where the rules actually live
@@ -45,4 +45,5 @@ group is a branch*).
   merge. With `branches on`, `done` on the last part asks it and refuses anything else; Argus down is
   RB's `done --per <his message> --unverified`, never yours. Then the merge `done` prints (a squash to
   main), push main, delete the branch locally and on the remote, and `argus-cli wait <main's sha>`.
-- **No `argus.toml`:** the due tests from `test-matrix.md` pass, then the same merge, push and delete.
+- **No `argus.toml`:** move the repo onto Argus first (the `argus` skill has the steps), then the
+  same. Never merge on `test-matrix.md` instead (RB, 2026-12-26).

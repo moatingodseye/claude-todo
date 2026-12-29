@@ -3,7 +3,7 @@
 # Run install.cmd rather than this directly - it sets the execution policy for you.
 #
 # ONE QUESTION: which folder the tool goes into. Everything follows from that single answer - the
-# binaries land there, `configuration.json` is written there, and the six hook entries are GENERATED
+# binaries land there, `configuration.json` is written there, and the hook entries are GENERATED
 # from it. RB, 2026-08-25: *"install asks 1 question what path are you putting the tool into,
 # everything goes into that folder, from that the configuration.json can be created in the folder and
 # the hooks made. done."*
@@ -13,10 +13,10 @@
 # unzipped into, because the tool is portable by construction - `registry.db`, `server.bin` and
 # `viewer.bin` all live beside the exe - so unzip-and-run is a real answer rather than a cop-out.
 #
-# Nothing goes on PATH. All six hooks call the binary by its absolute path, and the session-start
+# Nothing goes on PATH. All the hooks call the binary by its absolute path, and the session-start
 # text names the folder, so a bare `todo` was never needed.
 #
-# TWO SCOPES, and per project is still the default. `-Global` writes the six hooks into
+# TWO SCOPES, and per project is still the default. `-Global` writes the hooks into
 # `%USERPROFILE%\.claude\settings.json` instead, so every project you open gets the queue without
 # being wired one at a time. RB asked for it on 2026-08-28: *"deploy todo to the global hooks
 # please"*. Per project remains the default because scope is what decides whether you can escape a
@@ -24,7 +24,7 @@
 # of, and the same gate in EVERY repo is not.
 #
 # **The two scopes ADD UP rather than override.** Claude Code runs the project's hooks and the
-# global ones, so a repo wired both ways runs each of the six TWICE - two captures per message, two
+# global ones, so a repo wired both ways runs each of them TWICE - two captures per message, two
 # gate checks per tool call. Take the project ones out with `unhook.ps1 -Scope project` in each
 # project you have already wired. This script says so on the way out; it deliberately does not go
 # and scrub other people's project files on its own, because it has no list of them - the wiring is
@@ -218,7 +218,7 @@ if (-not (Test-Path -LiteralPath $To)) {
 #
 # **This exists because the absence of it destroyed a working install on 2026-08-28.** A source folder
 # held four 3-byte placeholders named after the binaries; the copy loop took them without a murmur,
-# overwrote `todo-cli.exe` and `todo-startup.exe`, and would then have wired all four hooks to a stub
+# overwrote `todo-cli.exe` and `todo-startup.exe`, and would then have wired every hook to a stub
 # - so every hook in every project would have failed, including the one that is the way back out.
 # A name is not evidence, and an installer is the last place to assume it is.
 function Looksreal([string]$path) {
@@ -541,11 +541,13 @@ if ($HooksOnly) {
 if ($NoHooks) {
     Write-Host '  No hooks wired (-NoHooks). Re-run from a project to wire one.'
 } elseif ($wired) {
-    Write-Host "  Six hooks wired into $where\settings.json  [$scope]"
+    # COUNTED, not spelled out: this said "Six" long after the list above held seven - #943.
+    $hookcount = @(Hookentries $exe $startup).Count
+    Write-Host "  $hookcount hooks wired into $where\settings.json  [$scope]"
     if ($Global) {
         Write-Host '  EVERY project gets the queue now, including folders that are not repos.'
         Write-Host ''
-        Write-Host '  The two scopes ADD UP. Any project you wired earlier now runs all six hooks'
+        Write-Host "  The two scopes ADD UP. Any project you wired earlier now runs all $hookcount hooks"
         Write-Host '  twice - two captures per message, two gate checks per tool call. In each of'
         Write-Host '  those projects run:  unhook.ps1 -Scope project'
         Write-Host '  which leaves this global wiring in place. A bare unhook.cmd scrubs BOTH.'

@@ -5,7 +5,7 @@ REM Run this from an ORDINARY command prompt, in the project you want the queue 
 REM but Windows PowerShell - no Claude, no Dart, no toolchain of any kind.
 REM
 REM ONE QUESTION: which folder the tool goes into. The binaries, `configuration.json`, the queue
-REM registry and the two runtime state files all live there, and the six hook entries are generated
+REM registry and the two runtime state files all live there, and the hook entries are generated
 REM from that same answer. Nothing is put on PATH.
 REM
 REM The suggestion offered is the folder you unzipped into, because the tool is portable - everything
@@ -17,7 +17,7 @@ REM   install.cmd -To C:\todo          no question; wire the project you are sta
 REM   install.cmd -To C:\todo -NoHooks binaries only, wire nothing
 REM   install.cmd -To C:\todo -Global  wire %USERPROFILE%\.claude instead, so EVERY project is queued
 REM
-REM The two scopes ADD UP: a project wired both ways runs all six hooks twice. After going global,
+REM The two scopes ADD UP: a project wired both ways runs every hook twice. After going global,
 REM run `unhook.cmd -Scope project` in each project you had wired individually.
 REM
 REM This wrapper sits beside install.ps1 in the download, so %~dp0 is the tool folder. To undo the
